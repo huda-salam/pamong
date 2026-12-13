@@ -15,9 +15,9 @@ build:
 test:
 	go test -race -count=1 ./...
 
-## test-integration: jalankan unit + integration test (butuh Postgres)
+## test-integration: jalankan unit + integration test (butuh Postgres; -p 1 wajib selama paket berbagi satu DB)
 test-integration:
-	go test -race -count=1 -tags=integration ./...
+	go test -race -count=1 -tags=integration -p 1 ./...
 
 ## vet: jalankan go vet
 vet:

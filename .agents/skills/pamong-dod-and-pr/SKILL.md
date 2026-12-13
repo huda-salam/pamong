@@ -40,7 +40,7 @@ Jalankan dua pemeriksaan ini **sebelum** menganggap implementasi selesai:
 Pastikan seluruh butir berikut terpenuhi secara berurutan:
 
 1. `gofmt -l .` tidak menghasilkan file apa pun dan `go vet ./...` bersih.
-2. `go build ./...` dan `go test ./... -race -count=1` lulus lokal (serta integration test `-tags=integration -p 1` bila menyentuh adapter DB/event/storage; DSN dev standar: `PAMONG_TEST_DB_DSN="postgres://postgres:test@localhost:5433/pamong_test?sslmode=disable"`).
+2. `go build ./...` dan `go test ./... -race -count=1` lulus lokal (serta integration test `-tags=integration -p 1` bila menyentuh adapter DB/event/storage; container lokal `pamong-test-pg`: `PAMONG_TEST_DB_DSN="postgres://pamong:pamong@127.0.0.1:5433/pamong_test?sslmode=disable"`).
 3. `go run ./tools/pamongctl lint ./...` bersih tanpa pelanggaran.
 4. Setiap penanda baru di kode memiliki referensi valid (`CODE_CONVENTION.md` §9):
    - `TODO(PR-X.Y.Z)` atau `TODO(#issue)`
