@@ -1,7 +1,7 @@
 # ADR-001: Konsistensi penulisan audit terhadap mutasi data
 
 ## Status
-Accepted
+Superseded by ADR-025 (propagasi transaksi terikat-pool `WithinTx` & atomisitas mutasi+audit+outbox).
 
 ## Konteks
 Setiap mutasi entity `Auditable` harus menghasilkan jejak audit (`gov.audit_logs`).
