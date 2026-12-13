@@ -39,6 +39,13 @@ Penanda dependency: `←` berarti "bergantung pada".
 Total: ~25–34 minggu (6–8 bulan) untuk framework fungsional penuh.
 Minimum viable framework (Phase 0–3 + sebagian 5) bisa dicapai di ~14–18 minggu.
 
+> **Urutan Eksekusi Aktif (Direvisi 13 Des 2026 — Fundamental Mendahului Contoh):**
+> Nomor Phase dipertahankan agar rujukan ADR, commit, dan penanda `DEFERRED(...)` tidak putus, namun **urutan pengerjaan aktual** dari titik ini mengikuti ketergantungan fundamental:
+> 1. **Sub-phase 5.0 (Sprint Wiring & Durabilitas):** `PR-W7a2` (`WithinTx` & audit/outbox atomik, ADR-025) → `PR-W6a` (`/metrics` & tracing) → `PR-W7b..W7e` (outbox efek workflow, `TenantSweeper` ber-lease, SLA level-triggered, retry one-shot) → `PR-W4c`, `PR-W5`, `PR-W6b` → Audit `DEFERRED`.
+> 2. **Rel Developer & Tooling (Sub-phase 5.3a → 5.1.3 & 5.2.1/5.2.3 → W7f):** Rule linter inti (`5.3a`) → Entity Tiers 1–3, Auto-CRUD (`5.1.3`), & `pamongctl define/eject` (`5.2.1`, `5.2.3`) → DDL keluar dari jalur request (`W7f`).
+> 3. **Governance Inti (Phase 4 + Sub-phase 4.3 Fiscal + Sisa 3.8 & 5.3b):** Rule Engine (`4.1–4.2` + `3.3.4`) → Penegakan periode fiskal `Lockable` & `annual_cutoff` (`4.3`) → Sisa kripto/linter/kontrak (`3.8.7/3.8.8`, `5.2.2`, `5.3b`, `5.4`).
+> 4. **Admin UI & Modul Referensi (Phase 6 → Phase 7):** Modul `modules/surat_masuk` adalah contoh implementasi (canary), bukan komponen fundamental — pembenahan pola terbarunya sengaja ditunda ke **Phase 7.1** setelah seluruh rel fundamental di atas berdiri utuh.
+
 ---
 
 ## Phase 0 — Bootstrap & fondasi
@@ -862,9 +869,11 @@ pluggable + custody sebagai kebijakan per-tenant).
 
 ---
 
-## Phase 4 — Rule engine & governance
+## Phase 4 — Rule engine, fiscal lock & governance
 
-Tujuan: regulasi sebagai data, constraint bertingkat, bisa diubah tanpa redeploy.
+Tujuan: regulasi sebagai data, constraint bertingkat yang bisa diubah tanpa redeploy, serta penegakan periode fiskal (`Lockable` & `annual_cutoff`) otomatis di jalur mutasi framework.
+
+> **Urutan eksekusi:** Dikerjakan **setelah** Sub-phase 5.0 (Sprint Wiring) dan fondasi Entity Tiers / Auto-CRUD (`PR-5.1.3` & `PR-5.2.3`) selesai, sehingga Rule Engine dan Fiscal Checker langsung memiliki titik cegat (*interception point*) mutasi yang seragam dan hidup (mematuhi DoD Aturan 11).
 
 ### Sub-phase 4.1 — Rule engine
 
@@ -893,6 +902,18 @@ Tujuan: regulasi sebagai data, constraint bertingkat, bisa diubah tanpa redeploy
 - **PR-4.2.1** Registrasi Go custom evaluator ← 4.1.2
   - `rules.Register()` untuk logika yang tak bisa diekspresikan DSL
   - DoD: custom evaluator terpanggil engine dalam test
+
+### Sub-phase 4.3 — Fiscal period & lifecycle (`core/fiscal`)
+
+Menutup lubang perencanaan untuk `domain.Lockable` dan `DataLifecycle: annual_cutoff` yang sudah dideklarasikan di manifest sejak Phase 1 serta menjadi seam `port.FiscalChecker` di PR-3.3.3.
+
+- **PR-4.3.1** Periode fiskal & `FiscalChecker` live (`open` → `soft_closed` → `hard_closed`) ← 1.1.2, 3.3.3, W7a2
+  - Tabel `gov.fiscal_periods`, transisi status satu arah (+ workflow reopen berlapis untuk `hard_closed`), implementasi konkret `port.FiscalChecker` terpasang ke `core/strategy` dan lapis mutasi repository/auto-CRUD untuk semua entity `Lockable`
+  - DoD: mutasi entity `Lockable` pada periode `hard_closed` ditolak otomatis tanpa kode cek manual di use case; `soft_closed` hanya mengizinkan permission koreksi dengan jejak audit ekstra
+
+- **PR-4.3.2** Mesin `annual_cutoff`, carry-forward & aggregation ← 4.3.1
+  - Eksekusi `CarryForwardSpec` dan `AggregationSpec` dari manifest modul saat tutup buku tahunan; penguncian read-only periode lama
+  - DoD: proses tutup tahun menjalankan carry-forward atomik & ter-audit sesuai deklarasi manifest
 
 ---
 
@@ -1351,9 +1372,10 @@ tanpa transaksi yang mungkin melingkupinya. Semua tambalan W4b (`tolerantDeadlin
 Analisis penuh + daftar cacat mikro M1–M8 + perbandingan dengan kode yang ada:
 **`docs/adr/024-efek-samping-transisi-dan-sla-level-triggered.md`**.
 
-**Urutan disengaja.** W7b mengubah interface publik `core/workflow` dan menulis ulang bagian
-handler yang juga disentuh W4c — kerjakan **W7a–W7b sebelum W4c** agar handler tak ditulis dua kali.
-Tarik juga **W6(a) ke depan**: relay tanpa metrik yang terlihat adalah komponen yang matinya diam.
+**Urutan disengaja.**
+1. **`PR-W7a2` mendahului `PR-W7b`:** analisis jalur transisi HTTP menunjukkan bahwa action workflow (use case modul), jejak audit (`auditedRepo`), event modul (`OutboxStore`), baris `gov.workflow_instances`, dan baris `gov.workflow_effects` semuanya menulis ke **DB tenant yang sama** namun saat ini terpecah di koneksi/transaksi terpisah — kegagalan `Instances.Save` saat ini meninggalkan mutasi bisnis action sudah terlanjur auto-commit. `PR-W7a2` memasang propagasi transaksi terikat-pool via `context.Context` (`WithinTx`) lebih dulu agar `W7b` langsung berdiri di atas satu transaksi tenant yang utuh (sekaligus menutup utang atomisitas mutasi↔audit ADR-001 dan membuka jalan `db.NewRepository` menerima `TxConn`).
+2. **Tarik `PR-W6(a)` (`/metrics` + tracing) sebelum/bersama `W7b–W7c`:** relay efek dan `TenantSweeper` tanpa metrik yang ter-expose adalah komponen latar yang matinya diam.
+3. **Kerjakan `W7a–W7b` sebelum `W4c`:** `W7b` mengubah interface publik `core/workflow` dan menulis ulang bagian handler yang juga disentuh `W4c` agar handler tak ditulis dua kali.
 
 - **PR-W7a** Null Object untuk seam opsional engine (ADR-024 K5) ← W4b ✅ — **SELESAI**
   - Realisasi: `core/workflow/noop.go` (`NoopDeadlines`, `NoopNotifier`, `Engine.SLAWired/NotifierWired`);
@@ -1364,15 +1386,21 @@ Tarik juga **W6(a) ke depan**: relay tanpa metrik yang terlihat adalah komponen 
   - Kecil, mandiri, tanpa perubahan perilaku. Sengaja dipisah agar diff W7b tetap terbaca.
   - Test: mis-wiring tak lagi bisa menyamar sebagai "SLA sengaja mati".
 
-- **PR-W7b** Engine mengembalikan NIAT + outbox efek tenant (ADR-024 K1, K2) ← W7a, W7-pra
+- **PR-W7a2** Propagasi transaksi terikat-pool (`WithinTx`) & atomisitas mutasi+audit+outbox (ADR-025) ← W7a
+  - **ADR-025** (Supersedes ADR-001, melengkapi ADR-024 K2): kontrak `port.Transactor` (`WithinTx(ctx, fn)`) dengan propagasi `*db.Tx` di `context.Context` yang **diikat ketat ke identitas `*db.Pool` / DB target** (mustahil bocor lintas-tenant atau antara Tenant DB ↔ Central/Identity DB). Aturan keras: dilarang I/O jaringan eksternal lambat (HTTP/SMTP/NATS sinkron/bcrypt) di dalam blok `WithinTx`.
+  - `*db.Pool` dan `*db.TenantRoutingConn` menghormati `Tx` aktif di `ctx` (bila tak ada `Tx`, perilaku auto-commit 100% identik dengan sekarang; `WithinTx` bersarang pada DB yang sama melakukan flat-join tanpa membuka koneksi pool kedua).
+  - `AuditRepo.Append` menumpang pada `Tx` aktif bila ada (`EnsureSchema` tetap aman di luar lock transaksi bisnis), dan `db.NewRepository` menerima `db.TxConn` (bukan `*db.Pool` konkret, sehingga bisa dipakai di atas `app.DB()`) serta membungkus mutasi + pencatatan audit dalam satu `WithinTx` (menutup permanen celah 2-transaksi ADR-001).
+  - Menyiapkan fondasi tunggal bagi `PR-W7b` (action modul + `workflow_instances` + `workflow_effects` commit/rollback bersama; `TryLockInstance` tetap di luar `WithinTx`) dan bagi penghidupan `OutboxStore` pada `PR-W5` / modul bisnis.
+  - DoD: ADR-025 tertulis; test integrasi membuktikan (1) kegagalan langkah audit/lanjutan me-rollback baris bisnis secara penuh, (2) query ke pool DB berbeda di dalam `WithinTx` tidak pernah memakai `Tx` milik pool pertama, dan (3) mutasi pelepasan pengikatan pool/tx membuat test gagal.
+
+- **PR-W7b** Engine mengembalikan NIAT + outbox efek tenant (ADR-024 K1, K2) ← W7a2, W7-pra
   - **Prasyarat sudah lunas (2026-08-21, PR-W7-pra):** template notifikasi modul kini punya jalur
     seeding. Tanpa itu, menghapus `tolerantTransitionNotifier` akan mengubah setiap transisi
     ber-`notify:` modul menjadi baris DLQ, bukan baris log.
   - `ExecuteRequest`/`Start` → `(TransitionOutcome, error)` dengan `Effects []Effect`
     (`ScheduleDeadlineEffect` / `CancelDeadlineEffect` / `NotifyEffect`). Engine berhenti
     menyentuh DB mana pun; `error` darinya kembali berarti **satu hal**: transisi ditolak.
-  - Tabel baru `gov.workflow_effects` (tenant DB). Handler menyimpan instance + baris efek dalam
-    SATU transaksi tenant. **DB_SCHEMA.md + DB_CHANGELOG.md di PR yang sama.**
+  - Tabel baru `gov.workflow_effects` (tenant DB). Handler membungkus eksekusi transisi (`ExecuteRequest` termasuk action modul) + `Instances.Save` + penyimpanan baris efek dalam **SATU `WithinTx` tenant** (fondasi `PR-W7a2`; `TryLockInstance` tetap di luar `WithinTx`). **DB_SCHEMA.md + DB_CHANGELOG.md di PR yang sama.**
   - Relay efek (bentuknya menyalin `infra/eventbus/outbox.go` — store + retry policy + DLQ sudah
     ada di sana; JANGAN bikin mekanisme kedua). Tahap ini relay boleh masih per-pool sederhana;
     W7c yang memindahkannya ke penyapu bersama.
@@ -1384,12 +1412,9 @@ Tarik juga **W6(a) ke depan**: relay tanpa metrik yang terlihat adalah komponen 
     efek sinkron. Tambah test yang membuktikan **kegagalan Save tidak menyisakan efek terkirim**
     (mutasi: lepas transaksi → test harus gagal).
 
-- **PR-W7c** `TenantSweeper` — pekerjaan latar per-tenant, anggaran O(worker) (ADR-024 K3) ← W7b
-  - Registry `SweepTask` + kolam worker berukuran tetap (config, default 8) + cache pool tenant
-    ber-LRU **berbatas** (`TenantConnManager` sekarang meng-cache tanpa batas & tanpa evakuasi —
-    lihat M7). Daftar tenant dari `id.tenant_registry`, sumber yang sama dengan resolver runtime.
-  - Pindahkan relay efek W7b ke sini sebagai `SweepTask` pertama; siapkan tempat untuk relay
-    outbox event (yang sampai kini tak punya penulis produksi) dan pembersih idempotency.
+- **PR-W7c** `TenantSweeper` — pekerjaan latar per-tenant, anggaran O(worker) (ADR-024 K3) ← W7b, W6a
+  - Registry `SweepTask` + kolam worker berukuran tetap (config, default 8) + manajemen siklus hidup pool tenant berbatas di `TenantConnManager` (**wajib memakai *reference-counted lease* atau *idle-TTL eviction* saat `AcquiredConns() == 0`**, bukan LRU buta yang menutup `*Pool` saat masih ada query berjalan; sekalian verifikasi status tenant aktif untuk menutup `REVIEW_BACKLOG C2`). Daftar tenant dari `id.tenant_registry`, sumber yang sama dengan resolver runtime.
+  - Pindahkan relay efek W7b ke sini sebagai `SweepTask` pertama; pasang sekaligus `SweepTask` untuk `OutboxRelay` event (`gov.outbox_events`) dan pembersih `gov.idempotency_keys` kedaluwarsa.
   - Metrik lag relay + health check WAJIB di PR ini, bukan menyusul.
 
 - **PR-W7d** Rekonsiliasi SLA level-triggered (ADR-024 K4) ← W7c
@@ -1413,11 +1438,9 @@ Tarik juga **W6(a) ke depan**: relay tanpa metrik yang terlihat adalah komponen 
     `pg_namespace_nspname_index`) dengan menghapus balapannya, bukan mengunci lebih rapat.
   - Menyentuh provisioning tenant → boleh dijadwalkan lepas dari W7a–W7e.
 
-**Setelah W1–W7 tutup:** jalankan audit DEFERRED penuh
-(`grep -rn 'DEFERRED(' --include='*.go'`) dan pastikan tak ada lagi penanda ber-fase lewat.
-Baru sesudah itu ambil keputusan urutan berikutnya — Phase 4 (rule engine, pilar pendiri
-yang memblokir 3.3.4/`core/fiscal`/5.2.2) vs entity tiers & `pamongctl eject` (janji DX
-terbesar CLAUDE.md, **nol** baris rencana sampai sekarang — lihat backlog di bawah).
+**Setelah W1–W7e + W4c/W5/W6 tutup (penutupan Sub-phase 5.0):**
+1. Jalankan audit `DEFERRED` penuh (`grep -rn 'DEFERRED(' --include='*.go'`) dan pastikan tak ada lagi penanda ber-fase lewat.
+2. **Keputusan urutan berikutnya (ditetapkan 13 Des 2026):** Kerjakan **Rel Developer & Entity Tiers** lebih dulu — mulai dari **PR-5.3a** (rule linter inti sebagai guardrail mekanis), lalu **PR-5.1.3 + PR-5.2.1 + PR-5.2.3** (Entity Tiers 1–3, Auto-CRUD, Bulk endpoint standar, & `pamongctl define/eject`) dan **PR-W7f** (DDL keluar dari jalur request) — **sebelum** masuk ke **Phase 4 (Rule Engine & Fiscal Period 4.3)**. Dengan urutan ini, Rule Engine dan Fiscal Lock langsung dipasang pada jalur mutasi standar yang sudah hidup, sedangkan pembenahan modul contoh `modules/surat_masuk` ditunda ke **Phase 7.1** setelah seluruh fundamental tuntas.
 
 ### Sub-phase 5.1 — API gateway
 
@@ -1442,9 +1465,10 @@ terbesar CLAUDE.md, **nol** baris rencana sampai sekarang — lihat backlog di b
   - Auth, rate limit, tenant resolver, CORS, audit trail
   - DoD: request tanpa auth ditolak; rate limit aktif; audit tercatat
 
-- **PR-5.1.3** Auto-generate CRUD endpoint ← 5.1.1, 1.1.2
-  - Endpoint CRUD dasar dari entity def
-  - DoD: entity baru otomatis punya endpoint GET/POST/PATCH/DELETE
+- **PR-5.1.3** Auto-generate CRUD & batch endpoint (Entity Tier 1 & Tier 2 runtime) ← 5.1.1, 1.1.2, W7a2
+  - Runtime generik untuk entity Tier 1 (YAML/manifest penuh tanpa kode Go) dan Tier 2 (CRUD + `HookSet`): endpoint standar `GET/POST/PATCH/DELETE` + operasi bulk/batch standar dalam satu transaksi (`WithinTx`) dengan *partial-success reporting*
+  - Otomatis menegakkan permission `{modul}:{entity}:{aksi}`, `db.NewRepository` (optimistic locking, soft delete, auto-audit, field crypto `DataClass`), serta menyediakan satu titik cegat (*interception seam*) untuk Rule Engine (Phase 4.1) & Fiscal Lock (Phase 4.3)
+  - DoD: entity Tier 1 baru di manifest langsung memiliki endpoint CRUD + audit + enkripsi field hidup di `cmd/server` tanpa menulis handler/usecase/repo Go manual
 
 - **PR-5.1.4** Live wiring clone engine identity ← 5.1.1, 2.2.4, 3.8.5b ✅
   - Rakit `identity/sync` di composition root: Engine (subscriber) + `TenantDBWriter` +
@@ -1514,21 +1538,29 @@ terbesar CLAUDE.md, **nol** baris rencana sampai sekarang — lihat backlog di b
     commit), yang jawaban sebenarnya adalah outbox transaksional (belum punya penulis produksi,
     GAP (c) PR-5.1.4). Kini setidaknya event-nya benar-benar terkirim, bukan hilang di gerbang.
 
-### Sub-phase 5.2 — pamongctl lengkap
+### Sub-phase 5.2 — pamongctl lengkap & progressive eject
 
-- **PR-5.2.1** Scaffold module ← 1.1.1, 0.3.1
-  - `pamongctl new module` generate struktur hexagonal lengkap
-  - DoD: modul hasil scaffold langsung lulus `validate` & `build`
+- **PR-5.2.1** Scaffold module & validasi manifest lengkap ← 1.1.1, 0.3.1, W7-pra
+  - `pamongctl new module` generate struktur hexagonal lengkap (menggunakan pola `db.NewRepository` & `OutboxStore` terbaru) + perluas `pamongctl validate modules` agar ikut memeriksa `Manifest.Notifications`
+  - DoD: modul hasil scaffold langsung lulus `validate`, `lint`, & `build`
 
-- **PR-5.2.2** Validate & rule management ← 5.2.1, 4.1.x
-  - `pamongctl validate module`, `pamongctl rule create|preview|activate`
-  - DoD: manifest invalid terdeteksi; rule bisa dikelola via CLI
+- **PR-5.2.3** Entity definition YAML & progressive eject (`define entity`, `eject hooks`, `eject usecase`) ← 5.1.3, 5.2.1
+  - Merealisasikan janji DX Entity Tiers 1→2→3: `pamongctl define entity` (YAML sebagai source of truth schema), `pamongctl eject hooks` (naik ke Tier 2: satu file hook), dan `pamongctl eject usecase` (naik ke Tier 3: hexagonal penuh satu arah)
+  - DoD: siklus hidup satu entity dari Tier 1 → eject Tier 2 → eject Tier 3 tervalidasi end-to-end dan menghasilkan migrasi + kode yang lulus `pamongctl lint`
 
-### Sub-phase 5.3 — Linter lengkap
+- **PR-5.2.2** Rule & tenant lifecycle CLI ← 5.2.1, 4.1.x, 4.3.x
+  - `pamongctl rule create|preview|activate`, helper verifikasi portabilitas tier tenant (`tenant verify`), dan kerangka pipeline import data legacy (staging → mapping → validasi → dry-run → commit ter-audit, sekaligus menutup sisa PR-3.8.5 staging)
+  - DoD: rule bisa dikelola via CLI; dry-run import menolak data invalid tanpa menyentuh tabel produksi
 
-- **PR-5.3.1** Semua analyzer rules ← 0.3.2, semua phase sebelumnya
-  - 10+ rule sesuai CLAUDE.md (no-infra-import, must-check-permission, dll)
-  - DoD: tiap rule punya test positif & negatif; terpasang di CI
+### Sub-phase 5.3 — Linter lengkap (dipecah dua gelombang)
+
+- **PR-5.3a** Gelombang 1 — Guardrail struktural & penanda (ditarik SEBELUM 5.1.3 / Phase 4) ← 0.3.2
+  - Analyzer berdampak tertinggi sebagai penjaga rel otomatis: `handler-must-check-permission`, `handler-no-direct-repo`, `raw-sql-must-annotate`, `config-no-direct-env`, `no-cross-module-import`, `migration-needs-down`, dan `markerref` (menegakkan format ref `TODO`/`FIXME`/`DEFERRED` + menolak `DEFERRED` ber-fase lewat di CI)
+  - DoD: tiap rule punya `analysistest` positif & negatif, terdaftar di `tools/linter/registry.go`, dan seluruh repo lulus bersih `pamongctl lint ./...`
+
+- **PR-5.3b** Gelombang 2 — Guardrail domain, strategy, workflow & kripto ← 5.3a, 5.1.3
+  - Sisa rule katalog: `event-must-use-const`, `entity-explicit-auditable`, `workflow-action-no-logic`, `tenant-branch-must-be-strategy`, `strategy-key-must-be-registered`, `encrypted-field-no-raw-query`, `no-cross-schema-join`
+  - DoD: seluruh 14+ rule katalog aktif di CI dengan test positif & negatif
 
 ### Sub-phase 5.4 — Dokumentasi kontrak
 
@@ -1586,17 +1618,20 @@ Tujuan: scaffolding tenant & meta-definition lewat web, observability dashboard.
 
 ## Phase 7 — Modul referensi & validasi
 
-Tujuan: buktikan framework usable end-to-end lewat modul nyata + interaksi internal-publik.
+Tujuan: menyelaraskan modul contoh dengan seluruh rel fundamental yang sudah selesai, memisahkannya dari registry default produksi bila diperlukan, serta membuktikan framework usable end-to-end lewat interaksi modul internal + publik.
 
-### Sub-phase 7.1 — Modul internal referensi
+> **Prinsip penjadwalan:** `modules/surat_masuk` yang sudah ada di repo saat ini berfungsi sebagai *canary* kompilasi & wiring, bukan komponen fundamental framework. Pembenahan `surat_masuk` ke pola fundamental terbaru sengaja tidak dikerjakan di tengah Phase 4–5 agar tidak terjadi bongkar-pasang berulang sebelum rel (`WithinTx`, `db.NewRepository`, `OutboxStore`, Entity Tiers, Rule Engine, Fiscal Lock, dan seluruh 14 rule linter) tuntas seluruhnya.
 
-- **PR-7.1.1** surat_masuk — domain & use case ← Phase 1–5
-  - Entity, port, use case create/disposisi, unit test
-  - DoD: use case lulus unit test, coverage sesuai target
+### Sub-phase 7.1 — Penyelarasan modul internal referensi (`surat_masuk`)
 
-- **PR-7.1.2** surat_masuk — adapter & workflow ← 7.1.1, 3.2.x
-  - Repository, handler, workflow disposisi YAML
-  - DoD: alur disposisi jalan end-to-end di integration test
+- **PR-7.1.1** Penyelarasan `surat_masuk` ke rel fundamental penuh ← Phase 1–5, Phase 4 (incl. 4.3)
+  - Migrasikan `modules/surat_masuk` dari raw SQL / live-publish awal ke standar kanonik final: `db.NewRepository` di atas `app.DB()` (auto-audit `gov.audit_logs` + field crypto + fiscal lock `Lockable`), publikasi event transaksional via `OutboxStore` (tanpa membuang error `_ =`), serta demonstrasi kontras entity Tier 1/2 vs Tier 3 dalam modul contoh
+  - Sekalian putuskan pemisahan registrasi contoh vs produksi (lihat backlog "Pisahkan modul contoh `surat_masuk` dari registry produksi")
+  - DoD: seluruh mutasi `surat_masuk` otomatis tercatat di audit, terkunci periode fiskal, menerbitkan event via outbox, dan lulus ke-14 rule `pamongctl lint`
+
+- **PR-7.1.2** `surat_masuk` — kelengkapan workflow, snapshot guard & otorisasi entitas ← 7.1.1, W4c, W7e
+  - Integrasi penuh dengan runtime workflow pasca-ADR-024 (outbox efek + SLA level-triggered) dan seam snapshot entity `W4c`
+  - DoD: alur disposisi jalan end-to-end di integration test dengan efek asinkron & audit utuh
 
 ### Sub-phase 7.2 — Modul publik referensi
 
@@ -1919,30 +1954,14 @@ rule linter `markerref`).
   TIDAK diubah di PR ini karena definisi alur juga datang dari DB (bukan hanya YAML ter-embed),
   jadi blast radius-nya beda dan perlu ditimbang tersendiri.
 
-- **[BELUM PUNYA RENCANA — perlu keputusan] Permukaan desain CLAUDE.md tanpa satu pun
-  baris di ROADMAP.** Ditemukan saat audit yang sama, dengan membandingkan konsep di
-  CLAUDE.md terhadap daftar PR. Bukan utang implementasi (tak ada kode yang menunggu),
-  melainkan **lubang perencanaan** — dan itu sebabnya ia tak pernah muncul di review
-  per-PR mana pun:
-  - **Entity tiers & progressive eject** — 16 sebutan di CLAUDE.md, **0** di ROADMAP.
-    Ini janji DX terbesar framework ("~60–70% entity Tier 1, zero Go code",
-    `pamongctl define entity`, `eject hooks`, `eject usecase`). Yang terdekat cuma
-    PR-5.1.3 (auto-CRUD endpoint, belum dikerjakan) & PR-5.2.1 (scaffold, masih stub
-    `notImplemented`). Tanpa ini, klaim "rails, bukan kebebasan" belum punya rel.
-  - **Penegakan periode fiskal (`Lockable`)** — `core/fiscal` hanya CLAUDE.md + PRD.md.
-    `port.FiscalChecker` sudah jadi seam (PR-3.3.3) tapi tak ada implementasinya, jadi
-    gerbang non-retroaktif strategy choice belum nyata.
-  - **`data_lifecycle: annual_cutoff`** — carry-forward & aggregation spec dideklarasikan
-    di manifest tapi tak ada mesin yang membacanya.
-  - **Bulk operations** — CLAUDE.md menyebutnya WAJIB disediakan framework (idempotency &
-    optimistic locking sudah; bulk belum).
-  - **Pipeline migrasi data legacy** — juga pemblokir sisa PR-3.8.5 (staging table).
-  - **Portabilitas tier tenant** (`pg_dump → restore → update registry`) — 0 sebutan.
-  - **12 dari 14 rule linter** di tabel CLAUDE.md belum ada (aktif: `domainnoinfra`,
-    `permissionregistered`). Seluruh filosofi "enforcement lewat tooling, bukan
-    dokumentasi" bersandar pada PR-5.3.1 yang belum dikerjakan.
-  Keputusan penjadwalan diambil **setelah Sub-phase 5.0 tutup**, bersama pertanyaan
-  Phase 4 vs entity tiers. Dicatat di sini supaya tak hilang lagi.
+- **[TERJADWAL — 13 Des 2026] Permukaan desain spesifikasi yang sebelumnya belum punya PR di ROADMAP.**
+  Seluruh lubang perencanaan hasil audit perbandingan `CLAUDE.md` vs `ROADMAP.md` kini telah memiliki rumah PR eksplisit:
+  - **Fondasi transaksi atomik lintas repo/audit/outbox/workflow (`WithinTx`)** → **PR-W7a2** (ADR-025, Supersedes ADR-001).
+  - **12 dari 14 rule linter + `markerref`** → dipecah jadi **PR-5.3a** (gelombang 1, ditarik maju sebelum Entity Tiers & Phase 4) dan **PR-5.3b** (gelombang 2).
+  - **Entity tiers (Tier 1–3), progressive eject, & bulk operations** → **PR-5.1.3** (runtime Auto-CRUD + batch endpoint) & **PR-5.2.3** (`pamongctl define entity` / `eject hooks` / `eject usecase`).
+  - **Penegakan periode fiskal (`Lockable`) & `data_lifecycle: annual_cutoff`** → **Sub-phase 4.3** (**PR-4.3.1** & **PR-4.3.2**).
+  - **Pipeline migrasi data legacy & verifikasi portabilitas tier tenant** → **PR-5.2.2** (bersama penutupan sisa PR-3.8.5 staging table).
+  - **Penyelarasan modul contoh `modules/surat_masuk` ke rel terbaru** → ditunda secara sadar ke **PR-7.1.1** setelah seluruh fundamental di atas selesai.
 
 - **[PR-3.3.2 — bagian INTI SELESAI] Tenant config ber-scope + resolver.** `gov.tenant_configs`
   (KV ber-scope `tenant[/unit_kerja[/resource]]`) + `core/config.Resolver` "paling spesifik
