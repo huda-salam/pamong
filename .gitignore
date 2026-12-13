@@ -22,6 +22,10 @@ coverage.html
 # (perintah sekali-pakai, path absolut milik satu workstation) — bukan kebijakan tim.
 # Meng-commit-nya memasukkan izin ber-path $HOME ke riwayat bersama, dan izin itu
 # menghapus gerbang persetujuan untuk file yang paling berharga di mesin ybs.
+# Catatan: `.agents/` (tanpa local) ADALAH kustomisasi proyek Antigravity (rules/skills/hooks)
+# yang sengaja di-commit; hanya file/state lokal per-mesin yang diabaikan.
 .claude/
+.agents/*.local.*
+.agents/local/
 
 next-ses.txt

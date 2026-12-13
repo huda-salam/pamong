@@ -1,0 +1,12 @@
+{
+  "pamong-session-context": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/session-start.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

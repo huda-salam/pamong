@@ -1,7 +1,7 @@
 # DOCUMENTATION_CONVENTION.md — Konvensi Dokumentasi Pamong
 
-Cara menulis dan memelihara dokumentasi di Pamong: komentar kode, PRD, ADR, CLAUDE.md
-lokal, dan dokumentasi kontrak. Prinsip dasar dari `CODING_PHILOSOPHY.md` #10:
+Cara menulis dan memelihara dokumentasi di Pamong: komentar kode, PRD, ADR, panduan agen
+(`AGENTS.md` / `CLAUDE.md`) lokal, dan dokumentasi kontrak. Prinsip dasar dari `CODING_PHILOSOPHY.md` #10:
 dokumentasi hidup bersama kode, di-update di PR yang sama dengan perubahannya. Dokumentasi
 basi lebih buruk daripada tidak ada.
 
@@ -10,7 +10,11 @@ basi lebih buruk daripada tidak ada.
 ## 1. Peta dokumentasi — apa ditulis di mana
 
 ```
-CLAUDE.md (root)              → konvensi & aturan permanen seluruh proyek (jarang berubah)
+AGENTS.md (root)              → aturan & invariant inti selalu-aktif seluruh proyek (< 24 KB)
+CLAUDE.md (root)              → indeks pengarah kompatibilitas ke AGENTS.md, docs/architecture/, & .agents/
+docs/architecture/*.md        → spesifikasi arsitektur mendalam (Hexagonal, Identity, Fleksibilitas, Data Lifecycle)
+.agents/skills/*/SKILL.md     → prosedur kerja on-demand (DoD/PR, modul baru & testing, migrasi DB, ADR, security review)
+.agents/rules/*.md            → aturan kontekstual tambahan (permukaan sensitif)
 ROADMAP.md                    → urutan pekerjaan: phase, sub-phase, jobs/PR
 docs/CODING_PHILOSOPHY.md     → mengapa di balik keputusan teknis
 docs/CODE_CONVENTION.md       → standar konkret penulisan kode
@@ -20,14 +24,14 @@ docs/contracts/               → kontrak yang di-generate: event topology, daft
 docs/DB_SCHEMA.md             → struktur database yang BERLAKU SEKARANG (skema + penjelasan), satu file
 docs/DB_CHANGELOG.md          → riwayat setiap perubahan struktur database, satu entri per PR
 
-{komponen}/CLAUDE.md          → konteks LOKAL untuk Claude Code & developer (ringkas)
+{komponen}/AGENTS.md          → konteks LOKAL komponen untuk Antigravity & developer (symlink ke CLAUDE.md lokal, < 24 KB)
 {komponen}/PRD.md             → spesifikasi fungsional komponen (detail)
 
 Komentar kode (godoc)         → mengapa kode ini begini, bukan apa yang dilakukannya
 ```
 
 Aturan pemilihan: **keputusan dengan trade-off → ADR. Spesifikasi apa yang dibangun →
-PRD. Cara kerja dengan satu komponen → CLAUDE.md lokal. Alasan satu potong kode → komentar.
+PRD. Cara kerja dengan satu komponen → AGENTS.md/CLAUDE.md lokal. Alasan satu potong kode → komentar.
 Perubahan struktur DB → DB_CHANGELOG (riwayat) + DB_SCHEMA (keadaan).**
 
 ---
@@ -116,10 +120,10 @@ diterjemahkan jadi test, ia terlalu kabur — pertajam.
 
 ---
 
-## 4. CLAUDE.md lokal per-komponen
+## 4. AGENTS.md / CLAUDE.md lokal per-komponen
 
-Berbeda dari PRD. CLAUDE.md lokal adalah **panduan kerja ringkas** yang dibaca Claude Code
-(dan developer) saat membuka komponen — tujuannya konteks kecil tapi cukup. Struktur:
+Berbeda dari PRD. `AGENTS.md` lokal (beserta `CLAUDE.md` pasangannya) adalah **panduan kerja ringkas** (< 24 KB) yang otomatis dimuat Antigravity
+(dan dibaca developer/agen lain) saat bekerja di dalam direktori komponen — tujuannya konteks kecil tapi cukup. Struktur:
 
 ```markdown
 # {path} — {Nama Singkat}
