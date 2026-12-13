@@ -112,8 +112,13 @@ func (f *workflowFactory) RuntimeFor(ctx context.Context, tenantID string) (gate
 	instances := infrawf.NewDBInstanceStore(pool)
 
 	opts := []coreWf.Option{coreWf.WithTemplates(templates)}
+	// Dormant-vs-terpasang dinyatakan TERANG di sini (ADR-024 K5): bukan seam yang diam-diam tak
+	// dipasang, melainkan no-op yang ditulis. Test rakitan menegaskan keduanya lewat
+	// Engine.SLAWired/NotifierWired.
 	if f.deadlines != nil {
 		opts = append(opts, coreWf.WithDeadlines(f.deadlines))
+	} else {
+		opts = append(opts, coreWf.WithDeadlines(coreWf.NoopDeadlines{}))
 	}
 
 	if f.notifs != nil {
@@ -128,6 +133,8 @@ func (f *workflowFactory) RuntimeFor(ctx context.Context, tenantID string) (gate
 		// GET riwayat instance tak boleh ikut membayar ensure-schema notifikasi, dan DB notifikasi
 		// yang bermasalah tak boleh menjatuhkan seluruh endpoint workflow tenant ini.
 		opts = append(opts, coreWf.WithNotifier(f.notifs.TransitionNotifierFor(tenantID, pool)))
+	} else {
+		opts = append(opts, coreWf.WithNotifier(coreWf.NoopNotifier{}))
 	}
 
 	return gatewaywf.Runtime{

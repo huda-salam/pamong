@@ -41,6 +41,8 @@ Inti dari kemampuan "changeable workflow".
 - guard.go — DSL compiler & evaluator (boolean only)
 - sla.go — deadline tracker, eskalasi (port Escalator, DeadlineScheduler, InstanceStateReader)
 - notify.go — port TransitionNotifier (notifikasi transisi, PR-N2)
+- noop.go — Null Object NoopDeadlines/NoopNotifier + Engine.SLAWired/NotifierWired (ADR-024 K5, PR-W7a):
+  field seam engine tak pernah nil; dormant-vs-terpasang bisa ditanyakan oleh tes rakitan
 - history.go — transition history (immutable)
 - instance.go — WorkflowInstance + port InstanceStore (persistensi; adapter di infra/workflow)
 - template.go — template selection & parameter binding (RoleBindings, ApplyBindings)

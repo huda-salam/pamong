@@ -1355,7 +1355,10 @@ Analisis penuh + daftar cacat mikro M1–M8 + perbandingan dengan kode yang ada:
 handler yang juga disentuh W4c — kerjakan **W7a–W7b sebelum W4c** agar handler tak ditulis dua kali.
 Tarik juga **W6(a) ke depan**: relay tanpa metrik yang terlihat adalah komponen yang matinya diam.
 
-- **PR-W7a** Null Object untuk seam opsional engine (ADR-024 K5) ← W4b
+- **PR-W7a** Null Object untuk seam opsional engine (ADR-024 K5) ← W4b ✅ — **SELESAI**
+  - Realisasi: `core/workflow/noop.go` (`NoopDeadlines`, `NoopNotifier`, `Engine.SLAWired/NotifierWired`);
+    `With*(nil)` panic (fail-fast terhadap salah-rakit). Pemeriksaan nil `deadlines`/`notifier` hilang dari engine.go; `tr.Notify != nil`
+    tetap (itu spec transisi, bukan seam). Mutasi guard-nil diverifikasi gagal.
   - `WithDeadlines`/`WithNotifier` tetap ada; field selalu non-nil (default no-op). Hapus empat
     `!= nil` dari `core/workflow/engine.go` (baris 277, 291, 311 + konstruksi).
   - Kecil, mandiri, tanpa perubahan perilaku. Sengaja dipisah agar diff W7b tetap terbaca.

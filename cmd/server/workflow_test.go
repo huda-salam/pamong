@@ -9,6 +9,7 @@ import (
 	"github.com/huda-salam/pamong/core/domain"
 	coreWf "github.com/huda-salam/pamong/core/workflow"
 	"github.com/huda-salam/pamong/infra/db"
+	"github.com/huda-salam/pamong/testkit"
 )
 
 // modulPalsu adalah domain.Module minimal untuk menguji pengumpulan seed dari manifest.
@@ -145,5 +146,37 @@ func TestWorkflowFactory_PoolDimintaUlangTiapPermintaan(t *testing.T) {
 	}
 	if rt1.Instances == rt2.Instances {
 		t.Error("tumpukan yang sama dipakai ulang; tenant yang pindah DB akan terus menulis ke DB lama")
+	}
+}
+
+// TestWorkflowFactory_SeamEngine_TerpasangAtauDormantEksplisit menegaskan RAKITAN, bukan engine:
+// pabrik yang diberi scheduler + notifier menghasilkan engine yang SLA & notifikasinya hidup;
+// yang tidak diberi menghasilkan no-op eksplisit. Menghapus baris WithDeadlines/WithNotifier
+// dari RuntimeFor harus membuat test ini gagal (ADR-024 K5, PR-W7a).
+func TestWorkflowFactory_SeamEngine_TerpasangAtauDormantEksplisit(t *testing.T) {
+	pool := db.NewPool(nil)
+	prov := &poolProviderPalsu{urutan: []*db.Pool{pool, pool}}
+
+	hidup := newWorkflowFactory(prov, coreWf.NewActionRegistry(), nil, nil,
+		testkit.NewMockDeadlineScheduler(), &notificationFactory{})
+	hidup.prepared[pool] = struct{}{}
+	rt, err := hidup.RuntimeFor(context.Background(), "pemkot-surabaya")
+	if err != nil {
+		t.Fatalf("RuntimeFor (terpasang): %v", err)
+	}
+	if !rt.Engine.SLAWired() || !rt.Engine.NotifierWired() {
+		t.Errorf("seam diberikan ke pabrik tapi engine dorman: SLA=%v notifier=%v",
+			rt.Engine.SLAWired(), rt.Engine.NotifierWired())
+	}
+
+	dorman := newWorkflowFactory(prov, coreWf.NewActionRegistry(), nil, nil, nil, nil)
+	dorman.prepared[pool] = struct{}{}
+	rt, err = dorman.RuntimeFor(context.Background(), "pemkot-surabaya")
+	if err != nil {
+		t.Fatalf("RuntimeFor (dorman): %v", err)
+	}
+	if rt.Engine.SLAWired() || rt.Engine.NotifierWired() {
+		t.Errorf("pabrik tanpa seam harus menghasilkan no-op eksplisit: SLA=%v notifier=%v",
+			rt.Engine.SLAWired(), rt.Engine.NotifierWired())
 	}
 }

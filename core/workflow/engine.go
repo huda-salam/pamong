@@ -18,12 +18,21 @@ import (
 // ActionDispatcher; tidak pernah ada business logic inline di engine.
 //
 // deadlines (opsional, PR-3.2.6) mendaftarkan/membatalkan timer SLA saat instance masuk/keluar
-// state ber-SLA. nil = SLA nonaktif (engine berperilaku persis seperti sebelum PR-3.2.6).
+// state ber-SLA. Tanpa WithDeadlines, field ini berisi NoopDeadlines — SLA nonaktif (engine
+// berperilaku persis seperti sebelum PR-3.2.6).
 //
 // templates & notifier (opsional, PR-N2): templates dipakai HANYA oleh StartFromTemplate untuk
 // mengambil definisi + role binding tenant sekali di awal (lihat instance.go — RoleBindings
 // dibekukan ke instance, tidak dibaca ulang tiap transisi). notifier dipakai ExecuteWithComment
-// untuk memicu NotifySpec transisi. Keduanya nil = perilaku identik dengan sebelum PR-N2.
+// untuk memicu NotifySpec transisi. Tanpa opsinya berisi NoopNotifier = perilaku identik dengan
+// sebelum PR-N2.
+//
+// SEAM OPSIONAL = NULL OBJECT, BUKAN nil (ADR-024 K5, PR-W7a): deadlines & notifier SELALU
+// non-nil, sehingga engine tak punya cabang `!= nil` yang bisa menyamarkan salah-rakit sebagai
+// "fitur sengaja mati". Dormant-vs-terpasang murni keputusan composition root (DoD Aturan 11) —
+// dan terlihat di sana sebagai satu baris `WithDeadlines(...)`, bukan sebagai nilai nil yang
+// diam-diam lolos. templates tetap nil-able: ia bukan efek samping, dan ketiadaannya GAGAL KERAS
+// (ErrEngineTemplatesNotWired), bukan no-op.
 type Engine struct {
 	store     DefinitionStore
 	dispatch  ActionDispatcher
@@ -38,9 +47,15 @@ type Engine struct {
 type Option func(*Engine)
 
 // WithDeadlines memasang DeadlineScheduler agar engine menjadwalkan eskalasi SLA (PRD F6).
-// Tanpa opsi ini, state ber-SLAHours>0 tidak menjadwalkan apa pun (engine tenant-agnostik
-// tetap; penjadwalan adalah driven port, bukan kewajiban engine inti).
+// Tanpa opsi ini, engine memakai NoopDeadlines: state ber-SLAHours>0 tidak menjadwalkan apa pun
+// (engine tenant-agnostik tetap; penjadwalan adalah driven port, bukan kewajiban engine inti).
+// Argumen nil = salah-rakit (variabel tak terinisialisasi, konstruktor gagal) dan PANIC —
+// "SLA sengaja mati" harus ditulis NoopDeadlines{} atau tidak memanggil opsi ini sama sekali,
+// bukan nil yang lolos diam-diam (ADR-024 K5).
 func WithDeadlines(sched DeadlineScheduler) Option {
+	if sched == nil {
+		panic("workflow.WithDeadlines: scheduler nil — pakai NoopDeadlines{} bila SLA sengaja dimatikan")
+	}
 	return func(e *Engine) { e.deadlines = sched }
 }
 
@@ -52,15 +67,22 @@ func WithTemplates(store TemplateStore) Option {
 }
 
 // WithNotifier memasang TransitionNotifier agar ExecuteWithComment memicu NotifySpec transisi
-// (PR-N2, PRD F3). Tanpa opsi ini, tr.Notify diabaikan (no-op) — engine berperilaku persis
-// seperti sebelum PR-N2.
+// (PR-N2, PRD F3). Tanpa opsi ini, engine memakai NoopNotifier: tr.Notify diabaikan — engine
+// berperilaku persis seperti sebelum PR-N2. Argumen nil = salah-rakit dan PANIC; notifikasi yang
+// sengaja dimatikan ditulis NoopNotifier{} (lihat WithDeadlines).
 func WithNotifier(n TransitionNotifier) Option {
+	if n == nil {
+		panic("workflow.WithNotifier: notifier nil — pakai NoopNotifier{} bila notifikasi sengaja dimatikan")
+	}
 	return func(e *Engine) { e.notifier = n }
 }
 
 // New membuat Engine. store, dispatch, guard wajib non-nil; opsi menambah kemampuan opsional.
 func New(store DefinitionStore, dispatch ActionDispatcher, guard GuardEvaluator, opts ...Option) *Engine {
-	e := &Engine{store: store, dispatch: dispatch, guard: guard}
+	e := &Engine{
+		store: store, dispatch: dispatch, guard: guard,
+		deadlines: NoopDeadlines{}, notifier: NoopNotifier{},
+	}
 	for _, o := range opts {
 		o(e)
 	}
@@ -272,9 +294,12 @@ func (e *Engine) ExecuteRequest(ctx port.AuthContext, instance *WorkflowInstance
 	// Notifikasi transisi (PR-N2, PRD F3): dipicu SETELAH transisi domain otoritatif & SLA
 	// state baru terjadwal. tr.Notify sudah memakai peran KONKRET (def di atas sudah di-bind) —
 	// adapter di luar core hanya perlu meresolusi peran->orang. Kegagalan TIDAK membatalkan
-	// transisi (sudah terjadi) — tetap dikembalikan sebagai error agar caller async bisa retry
-	// (lihat doc TransitionNotifier).
-	if tr.Notify != nil && e.notifier != nil {
+	// transisi (sudah terjadi) — tetap dikembalikan sebagai error.
+	// DEFERRED(PR-W7b): asumsi "caller async yang me-retry" TIDAK pernah terwujud — pemanggil
+	// nyatanya handler HTTP sinkron (ADR-024), dan efek ini masih mendahului Save instance.
+	// W7b menggantinya dengan Effects + outbox tenant; sampai itu, cmd/server membungkusnya
+	// dengan tolerantTransitionNotifier.
+	if tr.Notify != nil {
 		if err := e.notifier.NotifyTransition(ctx, instance.TenantID, *tr.Notify, *instance); err != nil {
 			return err
 		}
@@ -282,13 +307,13 @@ func (e *Engine) ExecuteRequest(ctx port.AuthContext, instance *WorkflowInstance
 	return nil
 }
 
-// scheduleSLA mendaftarkan deadline bila DeadlineScheduler terpasang DAN state ber-SLA
-// (SLAHours>0). No-op selain itu. Deadline membawa EscalateToRole persis dari `st` yang
-// diteruskan pemanggil — sudah role KONKRET tenant bila `st` berasal dari def hasil
+// scheduleSLA mendaftarkan deadline bila state ber-SLA (SLAHours>0); selain itu no-op (tanpa
+// scheduler terpasang, panggilannya mendarat di NoopDeadlines). Deadline membawa EscalateToRole
+// persis dari `st` yang diteruskan pemanggil — sudah role KONKRET tenant bila `st` berasal dari def hasil
 // ApplyBindings (StartFromTemplate/ExecuteWithComment), atau peran generik bila dari Start
 // mentah. Engine tak pernah meresolusi role→orang di sini — itu tetap adapter Escalator.
 func (e *Engine) scheduleSLA(ctx port.AuthContext, inst *WorkflowInstance, st State) error {
-	if e.deadlines == nil || st.SLAHours <= 0 {
+	if st.SLAHours <= 0 {
 		return nil
 	}
 	d := Deadline{
@@ -304,13 +329,10 @@ func (e *Engine) scheduleSLA(ctx port.AuthContext, inst *WorkflowInstance, st St
 	return e.deadlines.ScheduleDeadline(ctx, d)
 }
 
-// cancelSLA membatalkan deadline state yang ditinggalkan. No-op bila scheduler tak terpasang.
+// cancelSLA membatalkan deadline state yang ditinggalkan (no-op lewat NoopDeadlines bila tak terpasang).
 // CancelDeadline idempoten — membatalkan key yang tak pernah dijadwalkan (state tanpa SLA)
 // bukan error, sehingga pemanggil tak perlu tahu apakah state punya SLA.
 func (e *Engine) cancelSLA(ctx port.AuthContext, inst *WorkflowInstance, stateName string) error {
-	if e.deadlines == nil {
-		return nil
-	}
 	return e.deadlines.CancelDeadline(ctx, DeadlineKey(inst.ID, stateName))
 }
 
