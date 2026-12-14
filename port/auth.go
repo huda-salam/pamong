@@ -32,3 +32,54 @@ type AuthContext interface {
 	IsCitizen() bool
 	IsCrossTenant() bool
 }
+
+// PreserveAuth membungkus derived context agar tetap memenuhi port.AuthContext milik parent
+// bila parent adalah AuthContext, sambil meneruskan Value/Deadline/Done/Err ke derived.
+//
+// Ini krusial bagi pembungkus context seperti WithinTx (ADR-025): context.WithValue(actx, k, v)
+// standar Go mengembalikan *context.valueCtx yang menanggalkan interface AuthContext, sehingga
+// dekorator hilir (auditedRepo, WorkflowAction, HookFunc) gagal type-assertion atau kehilangan
+// nilai context baru (seperti transaksi DB aktif). Bila parent bukan AuthContext, derived
+// dikembalikan apa adanya.
+func PreserveAuth(parent, derived context.Context) context.Context {
+	if derived == nil {
+		return nil
+	}
+	actx, ok := parent.(AuthContext)
+	if !ok {
+		return derived
+	}
+	// Unwrap bila parent sendiri sudah authContextWrapper agar rantai pemanggilan nested
+	// (mis. WithinTx bertingkat) tidak menumpuk wrapper berlapis.
+	if w, ok := actx.(authContextWrapper); ok {
+		actx = w.auth
+	}
+	return authContextWrapper{Context: derived, auth: actx}
+}
+
+type authContextWrapper struct {
+	context.Context
+	auth AuthContext
+}
+
+var _ AuthContext = authContextWrapper{}
+
+func (w authContextWrapper) PersonID() uuid.UUID      { return w.auth.PersonID() }
+func (w authContextWrapper) Persona() string          { return w.auth.Persona() }
+func (w authContextWrapper) EmploymentStatus() string { return w.auth.EmploymentStatus() }
+func (w authContextWrapper) TenantID() string         { return w.auth.TenantID() }
+func (w authContextWrapper) HasRole(role string) bool { return w.auth.HasRole(role) }
+func (w authContextWrapper) HasCentralRole(role string) bool {
+	return w.auth.HasCentralRole(role)
+}
+func (w authContextWrapper) RequirePermission(perm string) error {
+	return w.auth.RequirePermission(perm)
+}
+func (w authContextWrapper) RequirePermissionInUnit(perm string, unitID uuid.UUID) error {
+	return w.auth.RequirePermissionInUnit(perm, unitID)
+}
+func (w authContextWrapper) RequirePermissionInSubtree(perm string, unitID uuid.UUID) error {
+	return w.auth.RequirePermissionInSubtree(perm, unitID)
+}
+func (w authContextWrapper) IsCitizen() bool     { return w.auth.IsCitizen() }
+func (w authContextWrapper) IsCrossTenant() bool { return w.auth.IsCrossTenant() }

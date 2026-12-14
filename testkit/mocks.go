@@ -618,3 +618,87 @@ func (m *MemoryInstanceStore) CurrentState(_ context.Context, id uuid.UUID) (str
 	}
 	return row.CurrentState, nil
 }
+
+// --- MockTransactor ---
+
+type mockTxKey struct{}
+
+// MockTransactor adalah implementasi in-memory port.Transactor untuk unit test use case
+// (ADR-025). Menjalankan fn secara sinkron sambil melacak jumlah panggilan (Calls), commit
+// (Commits), rollback (Rollbacks), serta kedalaman nesting tertinggi (MaxDepth).
+//
+// FailBegin menggagalkan pembukaan transaksi terluar sebelum fn berjalan; FailCommit
+// menggagalkan commit setelah fn selesai tanpa error. Bila ctx memenuhi port.AuthContext,
+// txCtx yang diteruskan ke fn tetap mempertahankan port.AuthContext (via port.PreserveAuth).
+type MockTransactor struct {
+	mu         sync.Mutex
+	Calls      int
+	Commits    int
+	Rollbacks  int
+	MaxDepth   int
+	depth      int
+	FailBegin  error
+	FailCommit error
+}
+
+var _ port.Transactor = (*MockTransactor)(nil)
+
+func NewMockTransactor() *MockTransactor { return &MockTransactor{} }
+
+// WithinTx menjalankan fn di dalam scope transaksi simulasi.
+func (m *MockTransactor) WithinTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if fn == nil {
+		return errors.New("testkit: MockTransactor WithinTx fn nil")
+	}
+	m.mu.Lock()
+	m.Calls++
+	outer := m.depth == 0
+	if outer && m.FailBegin != nil {
+		err := m.FailBegin
+		m.Rollbacks++
+		m.mu.Unlock()
+		return err
+	}
+	m.depth++
+	if m.depth > m.MaxDepth {
+		m.MaxDepth = m.depth
+	}
+	m.mu.Unlock()
+
+	txCtx := port.PreserveAuth(ctx, context.WithValue(ctx, mockTxKey{}, true))
+
+	panicked := true
+	defer func() {
+		m.mu.Lock()
+		m.depth--
+		if outer && panicked {
+			m.Rollbacks++
+		}
+		m.mu.Unlock()
+	}()
+
+	err := fn(txCtx)
+	panicked = false
+
+	if !outer {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.Rollbacks++
+		return err
+	}
+	if m.FailCommit != nil {
+		m.Rollbacks++
+		return m.FailCommit
+	}
+	m.Commits++
+	return nil
+}
+
+// InMockTx melaporkan apakah ctx sedang berada di dalam blok MockTransactor.WithinTx.
+func InMockTx(ctx context.Context) bool {
+	v, _ := ctx.Value(mockTxKey{}).(bool)
+	return v
+}
