@@ -19,20 +19,42 @@ type Pool struct {
 // NewPool membuat Pool dari *pgxpool.Pool yang sudah terhubung.
 func NewPool(p *pgxpool.Pool) *Pool { return &Pool{pool: p} }
 
-var _ port.DBConn = (*Pool)(nil)
+var (
+	_ port.DBConn     = (*Pool)(nil)
+	_ port.Transactor = (*Pool)(nil)
+	_ port.TxDBConn   = (*Pool)(nil)
+	_ TxConn          = (*Pool)(nil)
+	_ DBKeyer         = (*Pool)(nil)
+)
 
-var _ DBKeyer = (*Pool)(nil)
+// pgxExecutor adalah interface internal minimal yang dipenuhi oleh *pgxpool.Pool maupun pgx.Tx.
+// Satu titik resolusi (executor) memastikan seluruh jalur QueryRow/Query/Exec otomatis
+// menghormati transaksi aktif di context tanpa duplikasi cabang.
+type pgxExecutor interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// executor memilih pgx.Tx aktif dari ctx bila terikat ke Pool ini (dan tenant konsisten),
+// atau jatuh ke p.pool auto-commit bila tidak ada transaksi aktif untuk Pool ini (ADR-025).
+func (p *Pool) executor(ctx context.Context) pgxExecutor {
+	if s := p.activeScope(ctx); s != nil {
+		return s.tx.tx
+	}
+	return p.pool
+}
 
 // DBKey mengembalikan kunci KONSTAN: satu Pool = satu database, apa pun tenant di context.
 // Itulah yang membedakannya dari TenantRoutingConn — lihat db.DBKeyer.
 func (p *Pool) DBKey(context.Context) string { return "" }
 
 func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) port.Row {
-	return pgxRow{p.pool.QueryRow(ctx, sql, args...)}
+	return pgxRow{p.executor(ctx).QueryRow(ctx, sql, args...)}
 }
 
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (port.Rows, error) {
-	rows, err := p.pool.Query(ctx, sql, args...)
+	rows, err := p.executor(ctx).Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +62,7 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (port.Rows, e
 }
 
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (port.CommandTag, error) {
-	tag, err := p.pool.Exec(ctx, sql, args...)
+	tag, err := p.executor(ctx).Exec(ctx, sql, args...)
 	return pgxCommandTag{tag}, err
 }
 

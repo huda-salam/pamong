@@ -29,4 +29,17 @@ func TestCentralRoutingConn_RouteKeCentral_TanpaTenant(t *testing.T) {
 	if err := c.QueryRow(context.Background(), "SELECT 1").Scan(new(int)); !errors.Is(err, sentinel) {
 		t.Fatalf("QueryRow central: Scan harus mengembalikan error open central, dapat: %v", err)
 	}
+	// Begin & WithinTx juga menuju pool central tanpa butuh tenant di context.
+	if _, err := c.Begin(context.Background()); !errors.Is(err, sentinel) {
+		t.Fatalf("Begin central harus membuka pool central, dapat: %v", err)
+	}
+	if err := c.WithinTx(context.Background(), func(context.Context) error { return nil }); !errors.Is(err, sentinel) {
+		t.Fatalf("WithinTx central harus membuka pool central, dapat: %v", err)
+	}
+	if err := c.WithinTx(context.Background(), nil); err == nil {
+		t.Fatal("WithinTx central dengan fn nil harus error")
+	}
+	if k := c.DBKey(context.Background()); k == "" {
+		t.Fatal("DBKey CentralRoutingConn harus non-kosong agar berbeda dari *Pool")
+	}
 }

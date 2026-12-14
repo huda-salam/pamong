@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 
 	"github.com/huda-salam/pamong/port"
 )
@@ -22,11 +23,45 @@ type CentralRoutingConn struct {
 	mgr *TenantConnManager
 }
 
-var _ port.DBConn = (*CentralRoutingConn)(nil)
+// centralDBKey adalah kunci memo konstan untuk CentralRoutingConn (DBKeyer), sengaja ber-prefix
+// NUL agar mustahil bertabrakan dengan kunci kosong "" milik *Pool maupun tenant_id sah mana pun.
+const centralDBKey = "\x00central"
+
+var (
+	_ port.DBConn     = (*CentralRoutingConn)(nil)
+	_ port.Transactor = (*CentralRoutingConn)(nil)
+	_ port.TxDBConn   = (*CentralRoutingConn)(nil)
+	_ TxConn          = (*CentralRoutingConn)(nil)
+	_ DBKeyer         = (*CentralRoutingConn)(nil)
+)
 
 // NewCentralRoutingConn membungkus TenantConnManager sebagai DBConn yang selalu ke pool sentral.
 func NewCentralRoutingConn(mgr *TenantConnManager) *CentralRoutingConn {
 	return &CentralRoutingConn{mgr: mgr}
+}
+
+// DBKey mengembalikan kunci konstan untuk DB sentral (tidak bergantung tenant di context).
+func (c *CentralRoutingConn) DBKey(context.Context) string { return centralDBKey }
+
+// Begin memulai transaksi independen pada pool DB sentral.
+func (c *CentralRoutingConn) Begin(ctx context.Context) (*Tx, error) {
+	p, err := c.mgr.Central(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.Begin(ctx)
+}
+
+// WithinTx menjalankan fn dalam satu transaksi pada pool DB sentral (ADR-025).
+func (c *CentralRoutingConn) WithinTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if fn == nil {
+		return errors.New("db: WithinTx fn nil")
+	}
+	p, err := c.mgr.Central(ctx)
+	if err != nil {
+		return err
+	}
+	return p.WithinTx(ctx, fn)
 }
 
 func (c *CentralRoutingConn) QueryRow(ctx context.Context, sql string, args ...any) port.Row {

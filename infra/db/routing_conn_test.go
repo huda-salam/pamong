@@ -31,3 +31,25 @@ func TestTenantRoutingConn_QueryRow_TanpaTenant_ErrorSaatScan(t *testing.T) {
 		t.Fatal("QueryRow tanpa tenant: Scan harus mengembalikan error routing")
 	}
 }
+
+func TestTenantRoutingConn_WithinTx_TanpaTenant_Error(t *testing.T) {
+	c := NewTenantRoutingConn(nil)
+	called := false
+	err := c.WithinTx(context.Background(), func(context.Context) error {
+		called = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("WithinTx tanpa tenant harus error")
+	}
+	if called {
+		t.Fatal("fn tidak boleh dipanggil saat routing tenant gagal")
+	}
+}
+
+func TestTenantRoutingConn_WithinTx_FnNil_Error(t *testing.T) {
+	c := NewTenantRoutingConn(nil)
+	if err := c.WithinTx(context.Background(), nil); err == nil {
+		t.Fatal("WithinTx dengan fn nil harus error")
+	}
+}

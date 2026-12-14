@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/huda-salam/pamong/port"
@@ -28,9 +29,11 @@ type TenantRoutingConn struct {
 }
 
 var (
-	_ port.DBConn = (*TenantRoutingConn)(nil)
-	_ TxConn      = (*TenantRoutingConn)(nil)
-	_ DBKeyer     = (*TenantRoutingConn)(nil)
+	_ port.DBConn     = (*TenantRoutingConn)(nil)
+	_ port.Transactor = (*TenantRoutingConn)(nil)
+	_ port.TxDBConn   = (*TenantRoutingConn)(nil)
+	_ TxConn          = (*TenantRoutingConn)(nil)
+	_ DBKeyer         = (*TenantRoutingConn)(nil)
 )
 
 // NewTenantRoutingConn membungkus TenantConnManager sebagai DBConn ber-routing per-tenant.
@@ -59,6 +62,19 @@ func (c *TenantRoutingConn) Begin(ctx context.Context) (*Tx, error) {
 		return nil, err
 	}
 	return p.Begin(ctx)
+}
+
+// WithinTx menjalankan fn dalam satu transaksi pada pool tenant yang dipilih dari context
+// (ADR-025). Flat-join otomatis bila ctx sudah membawa transaksi aktif milik pool + tenant ini.
+func (c *TenantRoutingConn) WithinTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if fn == nil {
+		return errors.New("db: WithinTx fn nil")
+	}
+	p, err := c.pool(ctx)
+	if err != nil {
+		return err
+	}
+	return p.WithinTx(ctx, fn)
 }
 
 // DBKey mengembalikan tenant di context: DB yang dituju koneksi ini berbeda per tenant, jadi memo

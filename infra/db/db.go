@@ -59,6 +59,15 @@ func newPool(ctx context.Context, p connParams) (*Pool, error) {
 	if p.PoolIdle > 0 {
 		pcfg.MinConns = int32(p.PoolIdle)
 	}
+	// Pool hygiene standar produksi (ADR-025): cegah koneksi basi melewati NAT/PgBouncer,
+	// hindari thundering-herd reconnect lewat jitter, dan pastikan MinConns <= MaxConns.
+	if pcfg.MaxConns > 0 && pcfg.MinConns > pcfg.MaxConns {
+		pcfg.MinConns = pcfg.MaxConns
+	}
+	pcfg.MaxConnLifetime = 30 * time.Minute
+	pcfg.MaxConnLifetimeJitter = 5 * time.Minute
+	pcfg.MaxConnIdleTime = 10 * time.Minute
+	pcfg.HealthCheckPeriod = time.Minute
 
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {

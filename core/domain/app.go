@@ -31,8 +31,8 @@ type WorkflowRegistry interface {
 // Ia menyediakan akses ke semua port infrastruktur yang sudah terkonfigurasi.
 // Modul tidak boleh membuat koneksi sendiri — selalu lewat App.
 type App struct {
-	db           port.DBConn
-	centralDB    port.DBConn
+	db           port.TxDBConn
+	centralDB    port.TxDBConn
 	publisher    port.EventPublisher
 	subscriber   port.EventSubscriber
 	sequence     port.SequenceGenerator
@@ -46,8 +46,8 @@ type App struct {
 // NewApp membuat instance App. Dipanggil oleh binary utama setelah semua
 // infrastructure di-init; hasilnya di-pass ke setiap Module.Bootstrap().
 func NewApp(
-	db port.DBConn,
-	centralDB port.DBConn,
+	db port.TxDBConn,
+	centralDB port.TxDBConn,
 	pub port.EventPublisher,
 	sub port.EventSubscriber,
 	seq port.SequenceGenerator,
@@ -71,20 +71,30 @@ func NewApp(
 	}
 }
 
-func (a *App) DB() port.DBConn { return a.db }
+// DB mengembalikan koneksi DB tenant (per-request routing). Di Bootstrap modul, ia memenuhi
+// port.DBConn (untuk repo biasa) sekaligus port.TxDBConn (untuk db.NewRepository).
+func (a *App) DB() port.TxDBConn { return a.db }
 
-// CentralDB mengembalikan DBConn ke DB sentral (entity Residency=ResidencyCentral, ADR-005).
+// CentralDB mengembalikan koneksi ke DB sentral (entity Residency=ResidencyCentral, ADR-005).
 // Repo entity central WAJIB dibangun di atas ini, BUKAN DB() yang route per-tenant — tanpa
 // pemisahan ini repo central diam-diam menyentuh DB tenant (DEFERRED Phase-5.1.2 #1, ditutup
 // PR-5.1.2). Modul dengan entity ResidencyTenant (mayoritas) cukup pakai DB().
-func (a *App) CentralDB() port.DBConn           { return a.centralDB }
-func (a *App) Publisher() port.EventPublisher   { return a.publisher }
-func (a *App) Sequence() port.SequenceGenerator { return a.sequence }
-func (a *App) Metrics() port.MetricsPort        { return a.metrics }
-func (a *App) Storage() port.StoragePort        { return a.storage }
-func (a *App) UserResolver() port.UserResolver  { return a.userResolver }
-func (a *App) Workflow() WorkflowRegistry       { return a.workflow }
-func (a *App) Router() port.Router              { return a.router }
+func (a *App) CentralDB() port.TxDBConn { return a.centralDB }
+
+// Transactor mengembalikan port.Transactor untuk DB tenant — disuntik ke USE CASE agar use case
+// dapat membuka batas transaksi atomik (WithinTx) tanpa pernah terekspos method SQL DBConn
+// (ISP & Least Privilege, ADR-025).
+func (a *App) Transactor() port.Transactor { return a.db }
+
+// CentralTransactor mengembalikan port.Transactor untuk DB sentral (entity ResidencyCentral).
+func (a *App) CentralTransactor() port.Transactor { return a.centralDB }
+func (a *App) Publisher() port.EventPublisher     { return a.publisher }
+func (a *App) Sequence() port.SequenceGenerator   { return a.sequence }
+func (a *App) Metrics() port.MetricsPort          { return a.metrics }
+func (a *App) Storage() port.StoragePort          { return a.storage }
+func (a *App) UserResolver() port.UserResolver    { return a.userResolver }
+func (a *App) Workflow() WorkflowRegistry         { return a.workflow }
+func (a *App) Router() port.Router                { return a.router }
 
 // Subscribe mendaftarkan handler untuk satu event. Dipanggil di Bootstrap modul.
 func (a *App) Subscribe(event string, handler port.EventHandler) {

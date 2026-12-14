@@ -26,6 +26,7 @@ type Conn = port.DBConn
 // saat boot — yaitu tidak bisa dipakai di jalur request multi-tenant sama sekali.
 type TxConn interface {
 	Conn
+	port.Transactor
 	Begin(ctx context.Context) (*Tx, error)
 }
 
