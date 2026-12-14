@@ -96,59 +96,60 @@ func (r *AuditRepo) EnsureSchema(ctx context.Context) error {
 // Append menyisipkan satu entry, merantainya ke entry terakhir dalam partisi yang sama
 // (tenant_id). Penulisan diserialisasi per partisi lewat advisory lock transaksi agar
 // chain tidak putus oleh penulisan paralel (PRD F3). Append-only: hanya INSERT.
+//
+// Bila dipanggil di dalam WithinTx aktif pada DB yang sama (ADR-025), Append melakukan
+// flat-join ke transaksi tersebut sehingga mutasi bisnis + jejak audit commit/rollback
+// bersama, dan pg_advisory_xact_lock ditahan hingga commit terluar untuk mencegah fork
+// hash-chain. EnsureSchema tetap berjalan di luar transaksi bisnis (EnsureSchemaLocked
+// memakai WithoutTx).
 func (r *AuditRepo) Append(ctx context.Context, e audit.AuditEntry) error {
-	// DI LUAR transaksi: DDL di dalam tx yang memegang advisory lock akan memperpanjang lock
-	// selama pembuatan tabel, dan kegagalannya menggagalkan penulisan yang sebenarnya sah.
+	// DI LUAR transaksi bisnis: DDL di dalam tx yang memegang advisory lock akan memperpanjang
+	// lock selama pembuatan tabel, dan rollback bisnis dapat menghapus tabel yang sudah dicatat
+	// SchemaMemo.
 	if err := r.EnsureSchema(ctx); err != nil {
 		return err
 	}
-	tx, err := r.conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op bila sudah commit
+	return r.conn.WithinTx(ctx, func(txCtx context.Context) error {
+		// Serialisasi per partisi: pemegang lock berikutnya menunggu sampai commit terluar.
+		if _, err := r.conn.Exec(txCtx, `SELECT pg_advisory_xact_lock(hashtext($1))`, e.TenantID); err != nil {
+			return err
+		}
 
-	// Serialisasi per partisi: pemegang lock berikutnya menunggu sampai commit.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, e.TenantID); err != nil {
-		return err
-	}
+		// Hash entry terakhir partisi ini = prev_hash entry baru; seed bila belum ada.
+		prev := audit.SeedHash
+		var last string
+		err := r.conn.QueryRow(txCtx,
+			`SELECT hash FROM `+r.table()+` WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1`,
+			e.TenantID).Scan(&last)
+		switch {
+		case err == nil:
+			prev = last
+		case IsNoRows(err):
+			// entry pertama: pakai seed
+		default:
+			return err
+		}
 
-	// Hash entry terakhir partisi ini = prev_hash entry baru; seed bila belum ada.
-	prev := audit.SeedHash
-	var last string
-	err = tx.QueryRow(ctx,
-		`SELECT hash FROM `+r.table()+` WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1`,
-		e.TenantID).Scan(&last)
-	switch {
-	case err == nil:
-		prev = last
-	case IsNoRows(err):
-		// entry pertama: pakai seed
-	default:
-		return err
-	}
+		// Normalisasi timestamp ke presisi penyimpanan sebelum hashing agar konsisten
+		// saat dibaca ulang untuk verifikasi.
+		e.Timestamp = e.Timestamp.UTC().Truncate(time.Microsecond)
+		e.PrevHash = prev
+		e.Hash = audit.ComputeHash(prev, e)
 
-	// Normalisasi timestamp ke presisi penyimpanan sebelum hashing agar konsisten
-	// saat dibaca ulang untuk verifikasi.
-	e.Timestamp = e.Timestamp.UTC().Truncate(time.Microsecond)
-	e.PrevHash = prev
-	e.Hash = audit.ComputeHash(prev, e)
-
-	diffJSON, err := json.Marshal(e.Diff)
-	if err != nil {
+		diffJSON, err := json.Marshal(e.Diff)
+		if err != nil {
+			return err
+		}
+		_, err = r.conn.Exec(txCtx, `
+			INSERT INTO `+r.table()+`
+				(id, tenant_id, entity, entity_id, action, actor_id, actor_ip,
+				 diff, workflow_from, workflow_to, created_at, prev_hash, hash)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			e.ID, e.TenantID, e.Entity, e.EntityID, string(e.Action), e.ActorID, e.ActorIP,
+			diffJSON, e.WorkflowFrom, e.WorkflowTo, e.Timestamp, e.PrevHash, e.Hash,
+		)
 		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO `+r.table()+`
-			(id, tenant_id, entity, entity_id, action, actor_id, actor_ip,
-			 diff, workflow_from, workflow_to, created_at, prev_hash, hash)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		e.ID, e.TenantID, e.Entity, e.EntityID, string(e.Action), e.ActorID, e.ActorIP,
-		diffJSON, e.WorkflowFrom, e.WorkflowTo, e.Timestamp, e.PrevHash, e.Hash,
-	); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 // ByEntity mengembalikan riwayat audit satu entity, terurut kronologis (F5).

@@ -22,20 +22,26 @@ import (
 // Menuntut TxConn (bukan Conn): advisory lock hanya bermakna bila terikat transaksi
 // (`pg_advisory_xact_lock` lepas otomatis saat commit/rollback). Varian sesi (`pg_advisory_lock`)
 // di atas pool salah kamar — tiap Exec bisa memakai koneksi berbeda, jadi lock-nya bocor.
+//
+// Selalu membungkus ctx dengan WithoutTx(ctx) (ADR-025): DDL bootstrap wajib commit segera di
+// transaksi independen, TIDAK boleh menumpang WithinTx bisnis — jika menumpang, lock katalog
+// ditahan sepanjang transaksi bisnis dan rollback bisnis ikut menghapus tabel yang sudah dicatat
+// SchemaMemo.
 func EnsureSchemaLocked(ctx context.Context, conn TxConn, ddl string) error {
-	tx, err := conn.Begin(ctx)
+	ddlCtx := WithoutTx(ctx)
+	tx, err := conn.Begin(ddlCtx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op setelah Commit
+	defer func() { _ = tx.Rollback(ddlCtx) }() // no-op setelah Commit
 
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, schemaBootstrapLock); err != nil {
+	if _, err := tx.Exec(ddlCtx, `SELECT pg_advisory_xact_lock(hashtext($1))`, schemaBootstrapLock); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, ddl); err != nil {
+	if _, err := tx.Exec(ddlCtx, ddl); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return tx.Commit(ddlCtx)
 }
 
 // DBKeyer melaporkan pengenal DATABASE yang dituju sebuah koneksi pada context ini. Ia ada supaya
@@ -72,12 +78,20 @@ func dbKey(ctx context.Context, conn Conn) string {
 // di cmd/server/scoped_evaluator.go), bukan menaikkan memo ke tingkat paket.
 //
 // Zero value siap pakai.
-type SchemaMemo struct {
-	mu   sync.Mutex
-	done map[string]bool
+type ensureFlight struct {
+	done chan struct{}
+	err  error
 }
 
-// Ensure menjalankan ddl sekali per DB (lihat DBKeyer), di bawah advisory lock.
+type SchemaMemo struct {
+	mu       sync.Mutex
+	done     map[string]bool
+	inflight map[string]*ensureFlight
+}
+
+// Ensure menjalankan ddl sekali per DB (lihat DBKeyer), di bawah advisory lock, dengan
+// singleflight per-key di dalam proses (ADR-025) agar N goroutine cold-start pada DB yang sama
+// hanya meminjam 1 koneksi DDL, bukan N koneksi paralel.
 //
 // Memo ditandai HANYA setelah DDL sukses commit: menandainya lebih dulu akan mengubah kegagalan
 // sesaat (DB belum siap) menjadi permanen selama proses hidup — tabel tak pernah dibuat, tapi
@@ -86,21 +100,41 @@ func (m *SchemaMemo) Ensure(ctx context.Context, conn TxConn, ddl string) error 
 	key := dbKey(ctx, conn)
 
 	m.mu.Lock()
-	done := m.done[key]
-	m.mu.Unlock()
-	if done {
+	if m.done[key] {
+		m.mu.Unlock()
 		return nil
 	}
-
-	if err := EnsureSchemaLocked(ctx, conn, ddl); err != nil {
-		return err
+	if f := m.inflight[key]; f != nil {
+		m.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-
-	m.mu.Lock()
-	if m.done == nil {
-		m.done = make(map[string]bool)
+	f := &ensureFlight{done: make(chan struct{})}
+	if m.inflight == nil {
+		m.inflight = make(map[string]*ensureFlight)
 	}
-	m.done[key] = true
+	m.inflight[key] = f
 	m.mu.Unlock()
-	return nil
+
+	var err error
+	defer func() {
+		m.mu.Lock()
+		if err == nil {
+			if m.done == nil {
+				m.done = make(map[string]bool)
+			}
+			m.done[key] = true
+		}
+		delete(m.inflight, key)
+		f.err = err
+		close(f.done)
+		m.mu.Unlock()
+	}()
+
+	err = EnsureSchemaLocked(ctx, conn, ddl)
+	return err
 }

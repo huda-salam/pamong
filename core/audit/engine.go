@@ -27,6 +27,23 @@ func NewEngine(store Store) *Engine {
 	return &Engine{store: store, now: time.Now, newID: uuid.New}
 }
 
+// schemaPreparer adalah kemampuan opsional Store untuk memastikan skema tabel audit tersedia
+// sebelum sebuah transaksi bisnis dibuka (ADR-025), mencegah checkout koneksi kedua di tengah
+// WithinTx saat cold-start.
+type schemaPreparer interface {
+	EnsureSchema(ctx context.Context) error
+}
+
+// Prepare memastikan skema store audit sudah siap bila implementasi Store mendukungnya
+// (no-op untuk store in-memory / fake di unit test). Aman dipanggil berulang (idempoten &
+// ter-memo per DB pada adapter Postgres).
+func (e *Engine) Prepare(ctx context.Context) error {
+	if p, ok := e.store.(schemaPreparer); ok {
+		return p.EnsureSchema(ctx)
+	}
+	return nil
+}
+
 // RecordInput adalah masukan satu pencatatan audit. Before/After adalah snapshot
 // field entity (nil untuk create/delete sesuai sisi yang tidak ada).
 type RecordInput struct {

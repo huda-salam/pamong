@@ -62,9 +62,8 @@ func (p *Pool) activeScope(ctx context.Context) *txScope {
 		return nil
 	}
 	curTenant := port.TenantFrom(ctx)
-	_ = curTenant
 	for s := scopeFrom(ctx); s != nil; s = s.prev {
-		if s.pool == p {
+		if s.pool == p && (s.tenantID == "" || curTenant == s.tenantID) {
 			return s
 		}
 	}
